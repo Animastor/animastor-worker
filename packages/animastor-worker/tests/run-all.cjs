@@ -12,13 +12,11 @@ const SUITES = [
     './worker-env.test.cjs',
     './worker-cleanup.test.cjs',
     './worker-cleanup-journal.test.cjs',
-    './job-protocol.test.cjs',
     './package.test.cjs',
     './standalone.test.cjs',
     './start-worker.test.cjs',
     './node-readiness.test.cjs',
     './task-error-class.test.cjs',
-    './hub-409-body.test.cjs',
     './protocol-v3.test.cjs',
     './worker-logs.test.cjs',
 ];

@@ -2,14 +2,15 @@
 // animastor-worker — node-class readiness (bundle 2.2.2, GPU E2E 2026-11-02)
 // ======================================================
 // Spawns worker.cjs against a fake ComfyUI (system_stats + object_info +
-// prompt) and a fake hub (beacon / task/next / task/error). Backend verify
-// points at a closed port (non-fatal). Checks:
-//   · classes missing → no /task/next, ONE "Not taking tasks" line naming
+// prompt) and a fake hub (/v3/beacon, /v3/task/next; the same mock serves the
+// task's error_url as the backend). Backend verify points at a closed port
+// (non-fatal). Bundle 3.0.0: protocol 3 only. Checks:
+//   · classes missing → no /v3/task/next, ONE "Not taking tasks" line naming
 //     the missing classes, re-check with backoff;
-//   · classes appear  → "Node classes ready", /task/next starts;
+//   · classes appear  → "Node classes ready", /v3/task/next starts;
 //   · no class list   → old behaviour (ComfyUI API only);
-//   · ComfyUI rejects a prompt → the error carries ComfyUI's reason and the
-//     gate runs again before the next /task/next.
+//   · ComfyUI rejects a prompt → the error report carries ComfyUI's reason and
+//     the gate runs again before the next /v3/task/next.
 
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -69,27 +70,33 @@ async function fakeComfy(state) {
 }
 
 async function fakeHub(state) {
-    return listen(async (req, res) => {
+    const srv = await listen(async (req, res) => {
         const body = await readBody(req);
-        if (req.url.startsWith('/task/next')) {
+        if (req.url.startsWith('/v3/task/next')) {
             state.nextCalls++;
             res.writeHead(200, { 'Content-Type': 'application/json' });
             const task = state.tasks.shift();
+            if (task) {
+                const base = `http://127.0.0.1:${srv.address().port}/internal/gen/jobs/${task.job_id}`;
+                task.upload_url = `${base}/result?attempt=${task.attempt}`;
+                task.error_url = `${base}/error?attempt=${task.attempt}`;
+            }
             return res.end(JSON.stringify(task ? { task } : { task: null }));
         }
-        if (req.url === '/task/error') {
+        if (req.method === 'POST' && /^\/internal\/gen\/jobs\/[^/]+\/error/.test(req.url)) {
             state.errors.push(JSON.parse(body || '{}'));
             if (state.onError) state.onError();
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end('{"ok":true}');
         }
-        if (req.url === '/beacon') {
+        if (req.url === '/v3/beacon') {
             state.beacons++;
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            return res.end('{"ok":true}');
+            return res.end('{"cancel":[]}');
         }
         res.writeHead(404); res.end();
     });
+    return srv;
 }
 
 function startWorker(dir, env) {
@@ -119,7 +126,7 @@ async function until(fn, ms) {
     return fn();
 }
 
-describe('worker — node-class readiness (2.2.2)', () => {
+describe('worker — node-class readiness (2.2.2; protocol 3 since 3.0.0)', () => {
     it('missing classes → no task polling, one reason line; classes appear → ready and polling starts', async () => {
         const comfyState = { classes: ['SaveAudioMP3'], objectInfoCalls: 0, promptCalls: 0 };
         const hubState = { nextCalls: 0, beacons: 0, errors: [], tasks: [] };
@@ -138,7 +145,7 @@ describe('worker — node-class readiness (2.2.2)', () => {
         try {
             expect.ok(await until(() => out.text.includes('Not taking tasks'), 12000), `no reason line: ${out.text.slice(-800)}`);
             expect.ok(await until(() => comfyState.objectInfoCalls >= 4, 6000), 're-checked with backoff');
-            expect.equal(hubState.nextCalls, 0, 'no /task/next while classes are missing');
+            expect.equal(hubState.nextCalls, 0, 'no /v3/task/next while classes are missing');
             expect.equal(hubState.beacons, 0, 'no heartbeat while not ready');
             const reasonLines = out.text.split('\n').filter((l) => l.includes('Not taking tasks'));
             expect.lengthOf(reasonLines, 1, 'one line per distinct reason, not per attempt');
@@ -197,7 +204,8 @@ describe('worker — node-class readiness (2.2.2)', () => {
         const comfyState = { classes: ['SaveAudioMP3'], objectInfoCalls: 0, promptCalls: 0 };
         const hubState = {
             nextCalls: 0, beacons: 0, errors: [],
-            tasks: [{ job_id: 'b_ch-1_sc-1_0001:audio', build_id: 'build_b', dispatch_id: 'dispatch-1', protocol_version: 2, params: { '1': { class_type: 'SaveAudioMP3', inputs: {} } } }],
+            tasks: [{ job_id: '7c0d9a3e-2222-4222-8333-444455556666', attempt: 1, kind: 'audio_chunk', protocol_version: 3,
+                upload_token: 'v1.1999999999.readiness-token', params: { '1': { class_type: 'SaveAudioMP3', inputs: {} } } }],
         };
         const comfy = await fakeComfy(comfyState);
         const hub = await fakeHub(hubState);

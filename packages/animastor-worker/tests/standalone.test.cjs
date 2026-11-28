@@ -41,13 +41,13 @@ describe('worker package — standalone boot smoke', () => {
             expect.equal(res.status, 1, `fail-closed exit code (output: ${output.slice(0, 400)})`);
             expect.include(output, 'Worker authentication failed');
             expect.include(output, 'ANIMASTOR_WORKER_TOKEN');
-            expect.notInclude(output, 'Protocol version', 'must exit before any protocol activity');
+            expect.notInclude(output, 'Protocol:', 'must exit before any protocol activity');
         } finally {
             fs.rmSync(tmp, { recursive: true, force: true });
         }
     });
 
-    it('worker.cjs reports the canonical protocol version from the generated copy', async () => {
+    it('worker.cjs reports the bundle version and protocol 3 (3.0.0: no protocol 2)', async () => {
         const tmp = cleanCopy();
         try {
             const res = spawnSync(process.execPath, ['worker.cjs'], {
@@ -64,10 +64,12 @@ describe('worker package — standalone boot smoke', () => {
                 encoding: 'utf8',
             });
             const output = String(res.stdout || '') + String(res.stderr || '');
-            expect.include(output, 'Worker version: 2.5.0');
-            expect.include(output, 'Protocol version: 2');
-            // signal of the canonical copy in action: startup proceeded past
-            // the config section (task rejects / waits use the same constant)
+            const version = JSON.parse(fs.readFileSync(path.join(BUNDLE_DIR, 'package.json'), 'utf8')).version;
+            expect.include(output, `Worker version: ${version}`);
+            expect.include(output, 'Protocol: 3');
+            expect.notInclude(output, 'Protocol version: 2');
+            expect.notInclude(output, 'Protocol mode');
+            // startup proceeded past the config section
             expect.include(output, 'Waiting for ComfyUI');
         } finally {
             fs.rmSync(tmp, { recursive: true, force: true });

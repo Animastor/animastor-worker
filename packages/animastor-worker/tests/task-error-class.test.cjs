@@ -1,14 +1,16 @@
 // ======================================================
-// animastor-worker — task/error structured class (bundle 2.2.3, 2026-11-02)
+// animastor-worker — error report structured class (bundle 2.2.3, 2026-11-02)
 // ======================================================
-// GPU retry policy (owner decision 2026-11-02): POST /task/error carries the
+// GPU retry policy (owner decision 2026-11-02): the error report carries the
 // optional `error_class` (deterministic | transient | oom) and `comfy_status`
-// next to the unchanged `reason` text. Spawns worker.cjs against a fake
-// ComfyUI and a fake hub:
+// next to the `reason` text. Bundle 3.0.0: protocol 3 only — the report goes
+// to the task's error_url (backend, Bearer upload_token), never to the hub.
+// Spawns worker.cjs against a fake ComfyUI and a fake hub (/v3/task/next) that
+// also serves error_url:
 //   · ComfyUI accepts the prompt, history reports execution_error
 //     «CUDA out of memory» → error_class "oom", reported right away (no
 //     polling until the result timeout);
-//   · another execution error → no error_class (backend: unknown, no retry);
+//   · another execution error → error_class null (backend: unknown, no retry);
 //   · ComfyUI /prompt answers 500 → error_class "transient", comfy_status 500.
 
 const { spawn } = require('child_process');
@@ -75,21 +77,32 @@ async function fakeComfy(mode) {
 }
 
 async function fakeHub(state) {
-    return listen(async (req, res) => {
+    const srv = await listen(async (req, res) => {
         const body = await readBody(req);
-        if (req.url.startsWith('/task/next')) {
+        if (req.url.startsWith('/v3/task/next')) {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             const task = state.tasks.shift();
+            if (task) {
+                const base = `http://127.0.0.1:${srv.address().port}/internal/gen/jobs/${task.job_id}`;
+                task.upload_url = `${base}/result?attempt=1`;
+                task.error_url = `${base}/error?attempt=1`;
+            }
             return res.end(JSON.stringify(task ? { task } : { task: null }));
         }
-        if (req.url === '/task/error') {
+        if (req.method === 'POST' && /^\/internal\/gen\/jobs\/[^/]+\/error/.test(req.url)) {
+            state.auth.push(req.headers.authorization);
             state.errors.push(JSON.parse(body || '{}'));
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end('{"ok":true}');
         }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end('{"ok":true}');
+        if (req.url === '/v3/beacon') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end('{"cancel":[]}');
+        }
+        state.other.push(`${req.method} ${req.url.split('?')[0]}`);
+        res.writeHead(404); return res.end();
     });
+    return srv;
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -102,8 +115,9 @@ async function until(fn, ms) {
 async function runOnce(mode) {
     const comfy = await fakeComfy(mode);
     const hubState = {
-        errors: [],
-        tasks: [{ job_id: 'b_ch-1_sc-1:scene_image', build_id: 'build_b', dispatch_id: 'dispatch-1', protocol_version: 2,
+        errors: [], auth: [], other: [],
+        tasks: [{ job_id: '7c0d9a3e-3333-4222-8333-444455556666', attempt: 1, kind: 'scene_image', protocol_version: 3,
+            upload_token: 'v1.1999999999.errclass-token',
             params: { '9': { class_type: 'SaveImage', inputs: {} } } }],
     };
     const hub = await fakeHub(hubState);
@@ -129,7 +143,7 @@ async function runOnce(mode) {
     child.stderr.on('data', (d) => { out.text += d; });
     try {
         const ok = await until(() => hubState.errors.length >= 1, 15000);
-        return { ok, err: hubState.errors[0], out: out.text };
+        return { ok, err: hubState.errors[0], auth: hubState.auth[0], other: hubState.other, out: out.text };
     } finally {
         child.kill('SIGKILL');
         comfy.close(); hub.close();
@@ -137,11 +151,13 @@ async function runOnce(mode) {
     }
 }
 
-describe('worker — task/error error_class (2.2.3)', () => {
+describe('worker — error report error_class (2.2.3; error_url since 3.0.0)', () => {
     it('CUDA OOM execution error → error_class oom, reported without waiting for the result timeout', async () => {
         const t0 = Date.now();
         const r = await runOnce({ exceptionType: 'torch.cuda.OutOfMemoryError', exceptionMessage: 'CUDA out of memory. Tried to allocate 2.00 GiB' });
-        expect.ok(r.ok, `no task/error: ${r.out.slice(-800)}`);
+        expect.ok(r.ok, `no error report: ${r.out.slice(-800)}`);
+        expect.equal(r.auth, 'Bearer v1.1999999999.errclass-token', 'error_url with the upload token');
+        expect.deepEqual(r.other, [], 'no protocol-2 hub calls');
         expect.equal(r.err.error_class, 'oom');
         expect.include(r.err.reason, 'ComfyUI execution error');
         expect.include(r.err.reason, 'CUDA out of memory');
@@ -149,16 +165,16 @@ describe('worker — task/error error_class (2.2.3)', () => {
         expect.ok(Date.now() - t0 < 15000, 'reported before the 60 s result timeout');
     });
 
-    it('other execution error → no error_class (backend: unknown → no retry)', async () => {
+    it('other execution error → error_class null (backend: unknown → no retry)', async () => {
         const r = await runOnce({ exceptionType: 'RuntimeError', exceptionMessage: 'shape mismatch' });
-        expect.ok(r.ok, `no task/error: ${r.out.slice(-800)}`);
-        expect.equal(r.err.error_class, undefined);
+        expect.ok(r.ok, `no error report: ${r.out.slice(-800)}`);
+        expect.equal(r.err.error_class, null);
         expect.include(r.err.reason, 'RuntimeError: KSampler: shape mismatch');
     });
 
     it('ComfyUI /prompt HTTP 500 → error_class transient, comfy_status 500', async () => {
         const r = await runOnce({ promptStatus: 500 });
-        expect.ok(r.ok, `no task/error: ${r.out.slice(-800)}`);
+        expect.ok(r.ok, `no error report: ${r.out.slice(-800)}`);
         expect.equal(r.err.error_class, 'transient');
         expect.equal(r.err.comfy_status, 500);
         expect.include(r.err.reason, 'Invalid JSON from ComfyUI');

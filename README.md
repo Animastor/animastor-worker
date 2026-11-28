@@ -17,7 +17,7 @@
 This repository is the **worker** component of Animastor. Workers poll the GPU hub for
 jobs and execute generation pipelines (TTS, Stable Diffusion, LTX video) through ComfyUI.
 The distributable artifact is the zero-dependency Node.js bundle in
-`packages/animastor-worker/worker/` (`animastor-worker@2.1.1`).
+`packages/animastor-worker/worker/` (`animastor-worker@3.0.0`, protocol 3 only).
 
 ## Repository layout
 
@@ -25,11 +25,10 @@ The distributable artifact is the zero-dependency Node.js bundle in
 animastor-worker/
 ├── packages/
 │   └── animastor-worker/   # Worker runtime bundle + tests + tools
-│       ├── worker/         # canonical worker bundle (worker.cjs, job-protocol-v2.cjs, …)
-│       ├── tests/          # test suite
-│       └── tools/          # sync-protocol.cjs (Job Protocol v2)
+│       ├── worker/         # canonical worker bundle (worker.cjs, worker-logs.cjs, …)
+│       └── tests/          # test suite
 ├── docker/worker/          # Dockerfile + entrypoint for the worker image
-├── docs/architecture/      # Worker docs (JOB_PROTOCOL_V2.md, Linux installer, phase audits)
+├── docs/architecture/      # historical worker docs (phase audits)
 └── LICENSE
 ```
 
@@ -37,9 +36,7 @@ animastor-worker/
 
 ```bash
 cd packages/animastor-worker
-npm ci
-npm test                     # run the worker test suite
-node tools/sync-protocol.cjs --check
+npm test                     # run the worker test suite (no dependencies)
 ```
 
 Building the worker image (from the repository root):
@@ -57,8 +54,9 @@ Animastor is split into separate repositories:
 - [animastor-android](https://github.com/Animastor/animastor-android) — native Android client
 - [animastor-gpu-hub](https://github.com/Animastor/animastor-gpu-hub) — GPU task dispatcher
 
-The worker communicates with the hub and shares the canonical Job Protocol v2 (see
-[`docs/architecture/JOB_PROTOCOL_V2.md`](docs/architecture/JOB_PROTOCOL_V2.md)).
+The worker talks to the hub relay over protocol 3 only (bundle 3.0.0 removed
+Job Protocol v2); the contract is documented in animastor-docs,
+`architecture/ORCHESTRATION_V2.md` §8. Version history: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
