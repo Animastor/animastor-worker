@@ -15,15 +15,14 @@ const { describe, it, expect } = require('./harness.cjs');
 const BUNDLE_DIR = path.join(__dirname, '..', 'worker');
 
 // Runtime files the installer must deploy (install manifests) — the same
-// set npm pack ships and the hub bundle publishes. The generated Job
-// Protocol v2 copy is part of the runtime since Phase 9D.
+// set npm pack ships and the hub bundle publishes. Bundle 3.0.0 dropped the
+// generated Job Protocol v2 copy (job-protocol-v2.cjs) — protocol 3 only.
 const RUNTIME_FILES = [
     'worker.cjs',
     'worker-env.cjs',
     'worker-cleanup.cjs',
     'worker-cleanup-journal.cjs',
     'worker-logs.cjs',
-    'job-protocol-v2.cjs',
     'package.json',
     'package-lock.json',
     '.env.example',

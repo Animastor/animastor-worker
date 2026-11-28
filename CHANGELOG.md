@@ -1,0 +1,37 @@
+# Changelog — animastor-worker
+
+Version = `packages/animastor-worker/worker/package.json` (the bundle the GPU Hub
+bakes in and serves at `/worker-bundle`). Earlier versions are described in the
+git history (`git log -- packages/animastor-worker/worker`).
+
+## 3.0.0 — 2026-11-28 — protocol 3 only (ORCHESTRATION_V2 §12, legacy removal step 6)
+
+**Breaking:** Job Protocol v2 is removed. A 3.0.0 worker needs a hub with the
+protocol-3 relay (`/v3/task/next`, `/v3/beacon`, `/v3/logs`; gpu-hub ≥ v0.3.0 with
+`BACKEND_INTERNAL_URL` set).
+
+Removed:
+- `WORKER_PROTOCOL` (`v2only` | `both`) — the variable is ignored;
+- `worker/job-protocol-v2.cjs` (generated copy of `@animastor/contracts`) and
+  `tools/sync-protocol.cjs`; the dev manifest no longer depends on `@animastor/contracts`;
+- `GET /task/next` (`getTask`), `POST /task/result` (`sendResult`, base64 result),
+  `POST /task/error` (`sendTaskError`), `runV2Task`, the v2 base64 input images,
+  `POST /beacon` (legacy heartbeat with `protocol_version: 2`).
+
+Changed:
+- the loop asks only `GET /v3/task/next`; `{task:null}` / 404 / 503 → empty-queue
+  backoff 2 → 15 s and the next `/v3/task/next` (no fallback);
+- startup log: `Protocol: 3` (was `Protocol version: 2` + `Protocol mode: …`);
+- `POST /v3/beacon` is the only heartbeat and now carries the log markers the
+  installer reads: `Hub heartbeat accepted — worker is ONLINE` (first accepted beacon
+  and after a recovery), `Beacon failed` (non-2xx / network error); 401/403 → the
+  worker stops (credential), as the v2 beacon did;
+- task log lines keep the installer activity markers: `Task <job_id> (type=…, attempt=…)`
+  and a bare `Done <job_id>` (delivery details on the line before).
+
+Unchanged: ComfyUI client, `/interrupt` on cancel/timeout, result `PUT upload_url`,
+`error_url`, input files by link, `/v3/logs` shipping, cleanup journal, node-class readiness.
+
+Tests: `job-protocol`, `hub-409-body` removed (protocol 2 only); `task-error-class`,
+`node-readiness`, `standalone`, `protocol-v3` rewritten to protocol 3, plus guards
+«no protocol-2 call», ONLINE / Beacon failed markers, `WORKER_PROTOCOL` ignored.
