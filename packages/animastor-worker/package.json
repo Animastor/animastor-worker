@@ -1,6 +1,6 @@
 {
   "name": "@animastor/worker-dev",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "private": true,
   "description": "Dev harness for the animastor-worker bundle (packages/animastor-worker). NOT published: the distributable artifact is the zero-dependency bundle in worker/ (its package.json version is the bundle version; the GPU Hub bakes it in and serves it at /worker-bundle). No dependencies: the tests need only node.",
   "scripts": {

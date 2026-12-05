@@ -4,6 +4,28 @@ Version = `packages/animastor-worker/worker/package.json` (the bundle the GPU Hu
 bakes in and serves at `/worker-bundle`). Earlier versions are described in the
 git history (`git log -- packages/animastor-worker/worker`).
 
+## 3.0.1 — 2026-12-05 — a prompt lost to a ComfyUI restart ends the job at once
+
+Fact (05.12.2026, Tesla V100): ComfyUI died natively during a voice-reference job
+(faster-whisper on CUDA); the platform started it again with an empty queue, and
+the worker kept polling `/history` until `task.timeout_ms` (15 min).
+
+Changed (`waitResult`):
+- ComfyUI unreachable during a job → the worker waits up to
+  `COMFY_RESTART_GRACE_MS` (default 120 s); when ComfyUI answers again, `/queue`
+  and `/history` are checked for the prompt; not there → the job ends with
+  `error_class=transient`, `reason="comfyui_restarted_prompt_lost: …"` (retried by
+  the backend's policy). ComfyUI not back in time → the same error;
+- while `/history` has no entry, `/queue` is checked every `COMFY_QUEUE_CHECK_MS`
+  (default 5 s) — a restart between two polls is caught too; a `/queue` that is
+  unusable (non-2xx, not JSON) never makes a prompt "lost";
+- a non-2xx `/history` counts as "ComfyUI unreachable".
+
+Node `comfyui-nodes/animastor-voice-ref` 1.1.0 (same release): faster-whisper on the
+CPU (int8) by default; `ANIMASTOR_WHISPER_DEVICE=cpu|cuda|auto` of the ComfyUI
+process overrides; the candidate metadata records `whisper_device`, `compute_type`,
+`whisper_device_requested`, `whisper_device_source`. The model stays loaded between jobs.
+
 ## 3.0.0 — 2026-11-28 — protocol 3 only (ORCHESTRATION_V2 §12, legacy removal step 6)
 
 **Breaking:** Job Protocol v2 is removed. A 3.0.0 worker needs a hub with the
