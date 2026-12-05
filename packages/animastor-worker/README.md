@@ -15,7 +15,7 @@ worker/
 │   ├── worker-cleanup.cjs             per-job artifact cleanup
 │   ├── worker-cleanup-journal.cjs     crash-safe cleanup journal
 │   ├── worker-logs.cjs                fresh logs: ring buffer → hub /v3/logs
-│   ├── package.json                   canonical bundle version (3.0.0)
+│   ├── package.json                   canonical bundle version (3.0.1)
 │   └── .env.example                   configuration template
 └── tests/             package-owned zero-dependency tests (not shipped)
     ├── harness.cjs / run-all.cjs
@@ -70,6 +70,15 @@ backoff (2 → 15 s) and ask `/v3/task/next` again — there is no fallback.
 `task.timeout_ms` only interrupts ComfyUI (`error_class=timeout`) — the job
 status belongs to the backend. Input files of a task (`input_files`, video
 frames) are fetched by link with the same token (bundle 2.5.0).
+
+A prompt lost to a ComfyUI restart (bundle 3.0.1): when ComfyUI stops
+answering during a job, the worker waits up to `COMFY_RESTART_GRACE_MS`
+(120 s) for it; when it answers again, `/queue` and `/history` are checked for
+the prompt. Not there (or ComfyUI not back in time) → the job ends at once
+with `error_class=transient`, `reason="comfyui_restarted_prompt_lost: …"` (the
+backend retries it by its policy) — no waiting for `task.timeout_ms`. While
+`/history` has no entry the queue is also checked every `COMFY_QUEUE_CHECK_MS`
+(5 s), so a restart between two polls is caught too.
 
 Log markers other tools read (keep them stable): `ComfyUI ready`,
 `Hub heartbeat accepted — worker is ONLINE` / `Beacon failed` (v3 beacon),

@@ -1,5 +1,6 @@
 # Pinned for the audio/qwen-tts profile (torch 2.10 cu128 → CUDA 12 + cuDNN 9).
-# ctranslate2 4.5+ is the CUDA 12 / cuDNN 9 line. If the GPU path fails on the
-# instance, the node falls back to CPU int8 (device=auto) and records it.
+# ctranslate2 4.5+ is the CUDA 12 / cuDNN 9 line. The node runs faster-whisper
+# on the CPU (int8) by default; the GPU only with ANIMASTOR_WHISPER_DEVICE=cuda|auto
+# (the CUDA path crashed ComfyUI natively on a V100, 05.12.2026).
 faster-whisper==1.2.1
 ctranslate2==4.6.0

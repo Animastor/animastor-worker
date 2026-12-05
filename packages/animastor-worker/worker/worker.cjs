@@ -1,6 +1,9 @@
 // ======================================================
-// GPU Worker - v3.0.0 (protocol 3 only: hub relay /v3, results straight to the backend)
+// GPU Worker - v3.0.1 (protocol 3 only: hub relay /v3, results straight to the backend)
 // ======================================================
+// 3.0.1: a prompt lost to a ComfyUI restart ends the job at once with the
+// retriable error comfyui_restarted_prompt_lost (see waitResult), instead of
+// waiting for task.timeout_ms.
 // 3.0.0 (ORCHESTRATION_V2 §8/§12, legacy removal step 6): Job Protocol 2 is
 // gone. No WORKER_PROTOCOL switch, no GET /task/next, no POST /task/result /
 // /task/error, no POST /beacon. The loop asks only the hub relay
@@ -75,6 +78,19 @@ const RESULT_TIMEOUT_MS = Number(process.env.RESULT_TIMEOUT_MS || 600000);
 // fallback для видео — 2 часа (реальный потолок — dispatch-lease backend'а).
 const VIDEO_RESULT_TIMEOUT_MS = Number(process.env.VIDEO_RESULT_TIMEOUT_MS || 7200000);
 const TASK_SLEEP_MS = Number(process.env.TASK_SLEEP_MS || 2000);
+// 3.0.1 (05.12.2026): ComfyUI died during a job (native crash of faster-whisper
+// on CUDA) and the platform started it again — the prompt was gone, but the
+// worker kept polling /history until task.timeout_ms (15 min). Now a lost
+// prompt ends the job at once with the retriable error
+// "comfyui_restarted_prompt_lost" (error_class transient):
+//   - ComfyUI unreachable during waitResult → when it answers again, /queue +
+//     /history are checked for the prompt; not there → lost;
+//   - ComfyUI not back within COMFY_RESTART_GRACE_MS (default 120 s) → lost;
+//   - even without a visible outage (a restart between two polls) the queue is
+//     checked every COMFY_QUEUE_CHECK_MS while /history has no entry.
+const COMFY_RESTART_GRACE_MS = Number(process.env.COMFY_RESTART_GRACE_MS || 120000);
+const COMFY_QUEUE_CHECK_MS = Number(process.env.COMFY_QUEUE_CHECK_MS || 5000);
+const PROMPT_LOST_CODE = "comfyui_restarted_prompt_lost";
 const BEACON_INTERVAL_MS = Number(process.env.BEACON_INTERVAL_MS || 10000);
 
 // 3.0.0: the only job protocol this worker speaks (hub relay /v3).
@@ -536,6 +552,42 @@ function executionErrorOf(entry) {
 }
 
 // ======================================================
+// LOST PROMPT (3.0.1)
+// ======================================================
+
+function promptLostError(detail) {
+  const err = classifiedError(`${PROMPT_LOST_CODE}: ${detail}`, "transient");
+  err.code = PROMPT_LOST_CODE;
+  err.endsWait = true;
+  return err;
+}
+
+function queueHas(list, promptId) {
+  return Array.isArray(list) && list.some((item) => Array.isArray(item) && item[1] === promptId);
+}
+
+/**
+ * Where is the prompt now? 'queued' | 'running' | 'history' | 'lost' | 'unknown'.
+ * 'unknown' = ComfyUI answered but /queue is unusable (never declared lost on
+ * a guess). A network error propagates (the caller counts it as an outage).
+ */
+async function promptPresence(promptId) {
+  const q = await fetchTimeout(comfyUrl("/queue"), {}, 10000);
+  if (!q.ok) return "unknown";
+  let data;
+  try { data = await q.json(); } catch (_) { return "unknown"; }
+  if (!data || typeof data !== "object" || (!Array.isArray(data.queue_running) && !Array.isArray(data.queue_pending))) return "unknown";
+  if (queueHas(data.queue_running, promptId)) return "running";
+  if (queueHas(data.queue_pending, promptId)) return "queued";
+  // finished between the two requests? /history once more
+  const h = await fetchTimeout(comfyUrl(`/history/${promptId}`), {}, 10000);
+  if (!h.ok) return "unknown";
+  const hd = await h.json().catch(() => null);
+  if (!hd || typeof hd !== "object") return "unknown";
+  return hd[promptId] ? "history" : "lost";
+}
+
+// ======================================================
 // WAIT RESULT (with backoff)
 // ======================================================
 
@@ -565,9 +617,16 @@ async function waitResult(prompt_id, workflow, timeoutMs, opts = {}) {
   }
 
   let pollDelay = 500;
+  let downSince = null;        // first failed poll of the current outage
+  let lastQueueCheck = Date.now();
   while (true) {
     // 2.4.0: a protocol-3 job cancelled via the beacon stops waiting at once.
     if (opts.shouldAbort && opts.shouldAbort()) throw cancelledError();
+    // 3.0.1: ComfyUI gone for longer than the grace → the prompt is lost
+    if (downSince !== null && Date.now() - downSince > COMFY_RESTART_GRACE_MS) {
+      log("error", `ComfyUI unreachable for ${Math.round((Date.now() - downSince) / 1000)} s during prompt ${prompt_id} — giving up (${PROMPT_LOST_CODE})`);
+      throw promptLostError(`ComfyUI did not come back within ${Math.round(COMFY_RESTART_GRACE_MS / 1000)} s`);
+    }
     if (Date.now() - start > effectiveTimeoutMs) {
       try {
         const res = await fetchTimeout(comfyUrl(`/history/${prompt_id}`));
@@ -581,7 +640,24 @@ async function waitResult(prompt_id, workflow, timeoutMs, opts = {}) {
 
     try {
       const res = await fetchTimeout(comfyUrl(`/history/${prompt_id}`));
+      if (!res.ok) throw new Error(`/history HTTP ${res.status}`);
       const data = await res.json();
+      const recovered = downSince !== null;
+      if (recovered) log("info", `ComfyUI answers again after ${Math.round((Date.now() - downSince) / 1000)} s — checking prompt ${prompt_id}`);
+      downSince = null;
+      // 3.0.1: no history entry yet → is the prompt still queued / running?
+      // Right after an outage always; otherwise every COMFY_QUEUE_CHECK_MS.
+      if (!data?.[prompt_id] && (recovered || Date.now() - lastQueueCheck >= COMFY_QUEUE_CHECK_MS)) {
+        lastQueueCheck = Date.now();
+        const where = await promptPresence(prompt_id);
+        if (where === "lost") {
+          log("error", `Prompt ${prompt_id} is neither in the ComfyUI queue nor in its history${recovered ? " after the outage" : ""} — ComfyUI was restarted (${PROMPT_LOST_CODE})`);
+          throw promptLostError(recovered
+            ? "ComfyUI was unreachable and came back without the prompt (not in /queue, not in /history)"
+            : "the prompt disappeared from the ComfyUI queue and history (ComfyUI restarted)");
+        }
+        if (recovered) log("info", `Prompt ${prompt_id} after the outage: ${where}`);
+      }
       const execErr = executionErrorOf(data?.[prompt_id]);
       if (execErr) {
         log("error", `ComfyUI execution error for prompt ${prompt_id}`, execErr.message);
@@ -641,6 +717,11 @@ async function waitResult(prompt_id, workflow, timeoutMs, opts = {}) {
       pollDelay = 500;
     } catch (err) {
       if (err && err.message && err.message.startsWith("ComfyUI execution error")) throw err;
+      if (err && err.endsWait) throw err;
+      if (downSince === null) {
+        downSince = Date.now();
+        log("warn", `ComfyUI unreachable during prompt ${prompt_id} — waiting up to ${Math.round(COMFY_RESTART_GRACE_MS / 1000)} s for it to come back`);
+      }
       log("warn", "waitResult poll failed", err.message);
       // Exponential backoff on error: 1s → 2s → 4s → 8s cap
       pollDelay = Math.min(pollDelay * 2, 8000);

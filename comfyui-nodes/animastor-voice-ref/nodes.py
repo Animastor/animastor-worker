@@ -12,7 +12,9 @@ architecture/VOICE_REFERENCES.md):
      WAV, PCM s16le, mono, 24 kHz, bit-exact (no encoder tags);
   2. transcribes the normalised audio with faster-whisper (model small or
      medium, word timestamps on, no prompt / no expected text — the ASR must
-     not be biased towards the phrase it is checked against);
+     not be biased towards the phrase it is checked against); on the CPU
+     (int8) unless ANIMASTOR_WHISPER_DEVICE asks for the GPU (1.1.0); the
+     model stays loaded between jobs;
   3. appends the transcript + word timestamps as UTF-8 JSON in a RIFF
      ``LIST/INFO/ICMT`` chunk AFTER the data chunk.
 The backend parses the chunk, compares the transcript with the template phrase
@@ -36,7 +38,7 @@ import numpy as np
 
 import folder_paths
 
-NODE_VERSION = "1.0.0"
+NODE_VERSION = "1.1.0"
 SCHEMA = "animastor.voice_ref.v1"
 TARGET_RATE = 24000
 
@@ -67,8 +69,9 @@ def _whisper_root():
 
 
 def _load_whisper(model_size, device, compute_type):
-    """faster-whisper model, cached per (size, device, compute). Preloaded by the
-    installer to models/whisper/faster-whisper-<size>; otherwise downloaded
+    """faster-whisper model, cached per (size, device, compute) for the life of
+    the ComfyUI process: a voice-reference job does not reload it. Preloaded by
+    the installer to models/whisper/faster-whisper-<size>; otherwise downloaded
     once into the same folder (under /home on E2E — survives a restart)."""
     from faster_whisper import WhisperModel  # imported lazily: ComfyUI starts without it
 
@@ -82,28 +85,63 @@ def _load_whisper(model_size, device, compute_type):
         return _MODEL_CACHE[key]
 
 
-def _device_plan(device, compute_type):
-    """[(device, compute_type), …] in the order to try. auto = CUDA fp16, then CPU int8."""
-    cuda_ok = False
+# 1.1.0 (05.12.2026): faster-whisper runs on the CPU by default. On a Tesla
+# V100 (sm_70, torch 2.10+cu128, ctranslate2 4.6.0) the CUDA path crashed the
+# whole ComfyUI process natively (no Python exception, so the in-process CPU
+# fallback of `auto` never ran). CPU int8 transcribes 11 s of audio in ≈2 s.
+# The GPU is used ONLY when asked for explicitly:
+#   ANIMASTOR_WHISPER_DEVICE=cpu|cuda|auto   (environment of the ComfyUI process)
+# overrides the node input; `auto` = CUDA float16 first, then CPU int8 — only
+# for a Python-level failure: a native crash still takes ComfyUI down.
+# The node input `device`: cpu | cuda explicit; `auto` (the value the
+# production workflows send) = the node default, i.e. the env or CPU.
+DEVICE_ENV = "ANIMASTOR_WHISPER_DEVICE"
+DEVICES = ("cpu", "cuda", "auto")
+DEFAULT_DEVICE = "cpu"
+
+
+def _resolve_device(widget_device, environ=None):
+    """(device, source): env (valid value) > explicit widget cpu/cuda > default cpu."""
+    env = (environ if environ is not None else os.environ).get(DEVICE_ENV, "")
+    env = (env or "").strip().lower()
+    if env in DEVICES:
+        return env, "env"
+    w = (widget_device or "").strip().lower()
+    if w in ("cpu", "cuda"):
+        return w, "node_input"
+    return DEFAULT_DEVICE, "default"
+
+
+def _cuda_available():
     try:
         import ctranslate2
-        cuda_ok = ctranslate2.get_cuda_device_count() > 0
+        return ctranslate2.get_cuda_device_count() > 0
     except Exception:
-        cuda_ok = False
+        return False
+
+
+def _device_plan(device, compute_type, cuda_ok=None):
+    """[(device, compute_type), …] in the order to try. auto = CUDA fp16, then CPU int8.
+    CPU never probes CUDA (no CUDA initialisation in the ComfyUI process)."""
+    ct = compute_type if compute_type and compute_type != "auto" else None
     if device == "cpu":
-        return [("cpu", "int8" if compute_type == "auto" else compute_type)]
+        # float16 is a GPU type; on the CPU an explicit int8 / int8_float16 is kept
+        return [("cpu", ct if ct in ("int8", "int8_float16") else "int8")]
     if device == "cuda":
-        return [("cuda", "float16" if compute_type == "auto" else compute_type)]
+        return [("cuda", ct or "float16")]
+    if cuda_ok is None:
+        cuda_ok = _cuda_available()
     plan = []
     if cuda_ok:
-        plan.append(("cuda", "float16" if compute_type == "auto" else compute_type))
+        plan.append(("cuda", ct or "float16"))
     plan.append(("cpu", "int8"))
     return plan
 
 
-def _transcribe(path, model_size, device, compute_type, language):
+def _transcribe(path, model_size, device, compute_type, language, environ=None):
+    dev_req, dev_source = _resolve_device(device, environ)
     errors = []
-    for dev, ct in _device_plan(device, compute_type):
+    for dev, ct in _device_plan(dev_req, compute_type):
         try:
             model = _load_whisper(model_size, dev, ct)
             segments, info = model.transcribe(
@@ -126,8 +164,12 @@ def _transcribe(path, model_size, device, compute_type, language):
                 "asr_language": info.language,
                 "asr_language_probability": round(float(info.language_probability), 4),
                 "words": words,
+                # what actually ran (metadata of the candidate)
                 "whisper_device": dev,
                 "compute_type": ct,
+                # what was asked for and by whom: env | node_input | default
+                "whisper_device_requested": dev_req,
+                "whisper_device_source": dev_source,
                 "fallback_errors": errors,
             }
         except Exception as exc:  # GPU path not available → next entry of the plan
@@ -195,7 +237,8 @@ class SaveAudioAnimastorReference:
                 "filename_prefix": ("STRING", {"default": "voices/ref"}),
                 "language": ("STRING", {"default": "Russian"}),
                 "whisper_model": (["small", "medium"], {"default": "small"}),
-                "device": (["auto", "cuda", "cpu"], {"default": "auto"}),
+                # auto = the node default (env ANIMASTOR_WHISPER_DEVICE, else cpu)
+                "device": (["auto", "cpu", "cuda"], {"default": "auto"}),
                 "compute_type": (["auto", "float16", "int8_float16", "int8"], {"default": "auto"}),
             }
         }

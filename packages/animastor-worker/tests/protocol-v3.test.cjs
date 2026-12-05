@@ -63,9 +63,23 @@ async function fakeComfy(opts, st) {
     return listen(async (req, res) => {
         const body = await readBody(req);
         st.comfy.push(`${req.method} ${req.url.split('?')[0]}`);
+        // 3.0.1: opts.outage = {afterMs, forMs, back: 'restarted' | 'still-running'} —
+        // ComfyUI drops every connection from promptAt+afterMs for forMs (Infinity = never back)
+        const o = opts.outage;
+        const sincePrompt = st.promptAt ? Date.now() - st.promptAt : -1;
+        const phase = !o || sincePrompt < 0 ? 'none' : sincePrompt < o.afterMs ? 'before' : sincePrompt < o.afterMs + o.forMs ? 'down' : 'after';
+        if (phase === 'down') { st.dropped += 1; return req.socket.destroy(); }
         if (req.url === '/system_stats') return json(res, 200, { system: {}, devices: [] });
+        if (req.url === '/queue' && opts.queue) {
+            const pid = `p-${st.prompts.length}`;
+            const running = opts.queue === 'running' || (o && (phase === 'before' || (phase === 'after' && o.back === 'still-running')));
+            st.queueChecks += 1;
+            return json(res, 200, { queue_running: running ? [[1, pid, {}, {}, []]] : [], queue_pending: [] });
+        }
+        if (o && req.url.startsWith('/history/') && (phase === 'before' || (phase === 'after' && o.back === 'restarted'))) return json(res, 200, {});
         if (req.url === '/prompt' && req.method === 'POST') {
             st.prompts.push(JSON.parse(body.toString() || '{}'));
+            st.promptAt = Date.now();
             if (st.inputDir) st.inputsAtPrompt = fs.existsSync(st.inputDir) ? fs.readdirSync(st.inputDir).sort() : [];
             if (opts.prompt === 'reject') return json(res, 400, { error: { type: 'invalid_prompt', message: 'node QwenTTS does not exist' }, node_errors: {} });
             return json(res, 200, { prompt_id: `p-${st.prompts.length}`, number: 1, node_errors: {} });
@@ -169,7 +183,7 @@ async function until(fn, ms) {
 }
 
 async function scenario(opts, doneWhen, timeoutMs = 20000) {
-    const st = { comfy: [], prompts: [], interrupts: [], views: 0, puts: [], errors: [], hub: [], v3beacons: [], legacy: [], inputGets: [], inputDir: null, inputsAtPrompt: null };
+    const st = { comfy: [], prompts: [], interrupts: [], views: 0, puts: [], errors: [], hub: [], v3beacons: [], legacy: [], inputGets: [], inputDir: null, inputsAtPrompt: null, promptAt: 0, dropped: 0, queueChecks: 0 };
     const comfy = await fakeComfy(opts, st);
     const backend = await fakeBackend(opts, st);
     const hub = await fakeHub(opts, st, backend.address().port);
@@ -416,3 +430,82 @@ describe('worker 2.5.0 — protocol 3 input files by link (stage 3, ADR §8.1)',
     });
 });
 
+
+describe('worker 3.0.1 — a prompt lost to a ComfyUI restart', () => {
+    const LOST = /^comfyui_restarted_prompt_lost: /;
+
+    it('ComfyUI dies mid-job and comes back without the prompt → error at once: transient, comfyui_restarted_prompt_lost (no wait for timeout_ms)', async () => {
+        const t0 = Date.now();
+        const r = await scenario({
+            v3: 'task', queue: true, timeoutMs: 60000,
+            outage: { afterMs: 600, forMs: 1500, back: 'restarted' },
+            env: { COMFY_RESTART_GRACE_MS: '20000' },
+        }, (st) => st.errors.length >= 1);
+        expect.ok(r.ok, r.out.slice(-2000));
+        const e = r.st.errors[0];
+        expect.equal(e.body.error_class, 'transient');
+        expect.match(e.body.reason, LOST);
+        expect.include(e.body.reason, 'came back without the prompt');
+        expect.equal(e.headers.authorization, `Bearer ${TOKEN}`);
+        expect.lessThan(Date.now() - t0, 15000, 'ended long before timeout_ms (60 s)');
+        expect.greaterThan(r.st.dropped, 0, 'the outage was seen');
+        expect.ok(r.st.comfy.includes('GET /queue'), 'the queue was checked after the outage');
+        expect.equal(r.st.puts.length, 0);
+        expect.include(r.out, 'ComfyUI unreachable during prompt p-1');
+        expect.include(r.out, 'Failed 7c0d9a3e');
+    });
+
+    it('ComfyUI does not come back within COMFY_RESTART_GRACE_MS → the same retriable error', async () => {
+        const r = await scenario({
+            v3: 'task', queue: true, timeoutMs: 60000,
+            outage: { afterMs: 300, forMs: Infinity, back: 'restarted' },
+            env: { COMFY_RESTART_GRACE_MS: '1500' },
+        }, (st) => st.errors.length >= 1);
+        expect.ok(r.ok, r.out.slice(-2000));
+        expect.equal(r.st.errors[0].body.error_class, 'transient');
+        expect.match(r.st.errors[0].body.reason, LOST);
+        expect.include(r.st.errors[0].body.reason, 'did not come back within 2 s');
+        expect.equal(r.st.interrupts.length, 0, 'nothing to interrupt — ComfyUI is gone');
+    });
+
+    it('a short outage while the prompt is still running → the job goes on and the result is delivered', async () => {
+        const r = await scenario({
+            v3: 'task', queue: true, timeoutMs: 60000,
+            outage: { afterMs: 500, forMs: 1000, back: 'still-running' },
+            env: { COMFY_RESTART_GRACE_MS: '20000' },
+        }, (st, out) => /Done 7c0d9a3e/.test(out) || st.errors.length > 0);
+        expect.ok(r.ok, r.out.slice(-2000));
+        expect.equal(r.st.errors.length, 0, JSON.stringify(r.st.errors.map((e) => e.body)));
+        expect.equal(r.st.puts.length, 1);
+        expect.include(r.out, 'ComfyUI answers again after');
+    });
+
+    it('a restart between two polls (no failed request) → the periodic queue check finds the prompt gone', async () => {
+        const r = await scenario({
+            v3: 'task', queue: 'empty', history: 'never', timeoutMs: 60000,
+            env: { COMFY_QUEUE_CHECK_MS: '500' },
+        }, (st) => st.errors.length >= 1);
+        expect.ok(r.ok, r.out.slice(-2000));
+        expect.match(r.st.errors[0].body.reason, LOST);
+        expect.include(r.st.errors[0].body.reason, 'disappeared from the ComfyUI queue');
+    });
+
+    it('the prompt stays in the queue → no false "lost"; timeout_ms still ends the job as timeout', async () => {
+        const r = await scenario({
+            v3: 'task', queue: 'running', history: 'never', timeoutMs: 2500,
+            env: { COMFY_QUEUE_CHECK_MS: '300' },
+        }, (st) => st.errors.length >= 1);
+        expect.ok(r.ok, r.out.slice(-2000));
+        expect.equal(r.st.errors[0].body.error_class, 'timeout');
+        expect.greaterThan(r.st.queueChecks, 2, 'the queue was checked repeatedly');
+    });
+
+    it('a ComfyUI without a usable /queue (404) is never declared lost on a guess', async () => {
+        const r = await scenario({
+            v3: 'task', history: 'never', timeoutMs: 2000,
+            env: { COMFY_QUEUE_CHECK_MS: '300' },
+        }, (st) => st.errors.length >= 1);
+        expect.ok(r.ok, r.out.slice(-2000));
+        expect.equal(r.st.errors[0].body.error_class, 'timeout');
+    });
+});
