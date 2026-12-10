@@ -1,0 +1,5 @@
+# Judge backend llama_cpp (default; the stage-0 run of IMAGE_REFERENCES §9 decides
+# llama_cpp vs transformers). Prebuilt CUDA 12.4 wheel of llama-cpp-python 0.3.37
+# (manylinux_2_35, Python 3.x, needs libcudart/libcublas .so.12 — torch cu12x loads
+# them into the ComfyUI process first). The URL fragment pins the wheel's sha256.
+llama-cpp-python @ https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.37-cu124/llama_cpp_python-0.3.37-py3-none-manylinux_2_35_x86_64.whl#sha256=af5295fbc6d88875830ad22c04cfec6d2dd505f4f8fcb2e52a1a30e718525955

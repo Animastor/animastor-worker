@@ -4,6 +4,27 @@ Version = `packages/animastor-worker/worker/package.json` (the bundle the GPU Hu
 bakes in and serves at `/worker-bundle`). Earlier versions are described in the
 git history (`git log -- packages/animastor-worker/worker`).
 
+## Unreleased — node `comfyui-nodes/animastor-image-ref` 0.1.0 (IMAGE_REFERENCES stage 0)
+
+Worker bundle unchanged (still 3.0.1). New ComfyUI custom node for hero portrait
+references (animastor-docs `architecture/IMAGE_REFERENCES.md` §5.3, §9 stage 0):
+
+- `SaveImageAnimastorReference` — the output node of the portrait workflow: judges the
+  first image with the VLM (Qwen2.5-VL-7B-Instruct) against a checklist built from
+  `look.appearance` (frame / core / appearance items, `ok: true|false|null`) or the
+  backend's `checklist_json`, and writes PNG with the result as ASCII JSON in a `tEXt`
+  chunk `animastor` (`schema: animastor.image_ref.v1`). One output file per job — the
+  worker's `findOutputNodes` (`SaveImage*`) picks it up unchanged.
+- Judge backends: `llama_cpp` (default; the profile's GGUF encoder + mmproj, no extra
+  weights; `llama-cpp-python` 0.3.37 CUDA 12.4 wheel pinned by sha256 in
+  `requirements.txt`) and `transformers` (HF folder). The stage-0 run on the image node
+  decides which one stays. A judge failure never fails the job (`judge.error` → the
+  backend reads `no_judge` → retry).
+- `judge.suggest_verdict` — reference implementation of the backend's policy 1
+  (approved / review / retry) for tests and the stage-0 run.
+- Tests: `comfyui-nodes/animastor-image-ref/tests` (pytest or plain python; no ComfyUI,
+  GPU or model).
+
 ## 3.0.1 — 2026-12-05 — a prompt lost to a ComfyUI restart ends the job at once
 
 Fact (05.12.2026, Tesla V100): ComfyUI died natively during a voice-reference job
