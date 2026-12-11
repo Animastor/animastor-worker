@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Animastor
-"""PNG with the judge result in a tEXt chunk — no ComfyUI imports.
+"""PNG with the reference check in a tEXt chunk — no ComfyUI imports.
 
 The chunk keyword is ``animastor``; the text is JSON with ``ensure_ascii=True``,
 so it is plain ASCII and fits tEXt (Latin-1) without iTXt. The backend reads the

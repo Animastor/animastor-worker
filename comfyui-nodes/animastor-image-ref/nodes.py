@@ -9,11 +9,12 @@ so the worker does not change (the voice-reference node does the same with WAV).
 
 What the node does (normative: animastor-docs architecture/IMAGE_REFERENCES.md §5.3):
   1. takes the first image of the batch (the portrait candidate);
-  2. asks the VLM judge (judge.py: Qwen2.5-VL via llama.cpp + mmproj, or transformers)
-     the checklist built from look.appearance — or the backend's checklist_json;
-  3. writes a PNG with the judge result as JSON in a tEXt chunk ``animastor``.
-A judge failure does not fail the job: the PNG is written with ``error`` set and the
-backend reads it as no_judge → retry (the candidate stays visible in the hero card).
+  2. checks it by code (facecheck.py): faces found by OpenCV YuNet, share of the
+     largest face in the frame, black / empty frame;
+  3. writes a PNG with the check and the suggested verdict as JSON in a tEXt chunk
+     ``animastor`` (schema animastor.image_ref.v2).
+A check failure (no OpenCV, no model) does not fail the job: the PNG is written with
+``check.error`` set and the verdict reads no_check → retry_needed.
 """
 
 import os
@@ -23,35 +24,23 @@ import numpy as np
 import folder_paths
 
 try:  # package import inside ComfyUI
-    from . import judge as J
+    from . import facecheck as F
     from . import png_meta
 except ImportError:  # tests load this file directly
-    import judge as J
+    import facecheck as F
     import png_meta
 
-NODE_VERSION = "0.1.0"
-TE_FOLDERS = ("text_encoders", "clip")
+NODE_VERSION = "0.2.0"
 
 
-def _te_path(name):
-    """Full path of the text-encoder GGUF in the ComfyUI model folders, or None."""
-    if os.path.isabs(name) and os.path.isfile(name):
+def _model_path(name):
+    """Full path of the YuNet model: env ANIMASTOR_FACE_MODEL, an absolute path, or models/facedetection/<name>."""
+    env = os.environ.get(F.MODEL_ENV)
+    if env:
+        return env
+    if os.path.isabs(name):
         return name
-    for folder in TE_FOLDERS:
-        try:
-            p = folder_paths.get_full_path(folder, name)
-        except Exception:
-            p = None
-        if p and os.path.isfile(p):
-            return p
-    return None
-
-
-def _hf_dir():
-    d = os.environ.get(J.HF_DIR_ENV)
-    if d:
-        return d
-    return os.path.join(folder_paths.models_dir, "LLM", "Qwen2.5-VL-7B-Instruct")
+    return os.path.join(folder_paths.models_dir, F.MODEL_DIR, name)
 
 
 def _to_pil(images):
@@ -65,7 +54,7 @@ def _to_pil(images):
 
 
 class SaveImageAnimastorReference:
-    """Judge a portrait candidate with the VLM and save PNG + tEXt JSON."""
+    """Check a portrait candidate by code (one face, its share, not blank) and save PNG + tEXt JSON."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -73,14 +62,7 @@ class SaveImageAnimastorReference:
             "required": {
                 "images": ("IMAGE",),
                 "filename_prefix": ("STRING", {"default": "image_refs/ref"}),
-                "appearance": ("STRING", {"default": "", "multiline": True}),
-                # auto = env ANIMASTOR_JUDGE_BACKEND, else llama_cpp
-                "judge": (["auto", "llama_cpp", "transformers", "off"], {"default": "auto"}),
-                "text_encoder": ("STRING", {"default": "Qwen2.5-VL-7B-Instruct-Q8_0.gguf"}),
-                "mmproj": ("STRING", {"default": "auto"}),
-            },
-            "optional": {
-                "checklist_json": ("STRING", {"default": "", "multiline": True}),
+                "face_model": ("STRING", {"default": F.MODEL_FILE}),
             },
         }
 
@@ -89,40 +71,25 @@ class SaveImageAnimastorReference:
     OUTPUT_NODE = True
     CATEGORY = "Animastor"
 
-    def save(self, images, filename_prefix, appearance, judge, text_encoder, mmproj, checklist_json=""):
+    def save(self, images, filename_prefix, face_model=F.MODEL_FILE):
         n = int(images.shape[0]) if getattr(images, "ndim", 3) == 4 else 1
         pil = _to_pil(images)
-        items = J.checklist_from_json(checklist_json) or J.build_checklist(appearance)
-        backend, source = J.resolve_backend(judge if judge != "auto" else None)
-
-        te_path = mm_path = None
-        warnings = [] if n == 1 else [f"batch of {n}: only the first image is judged and saved"]
-        res = None
-        if backend == "llama_cpp":
-            te_path = _te_path(text_encoder)
-            if not te_path:
-                res = self._failed(items, backend, f"text encoder not found: {text_encoder}")
-            else:
-                try:
-                    mm_path, w = J.find_mmproj(te_path, mmproj)
-                    warnings += w
-                except FileNotFoundError as exc:
-                    res = self._failed(items, backend, str(exc))
-        if res is None:
-            res = J.judge_image(pil, appearance, backend=backend, te_path=te_path, mmproj_path=mm_path,
-                                hf_dir=_hf_dir() if backend == "transformers" else None, items=items)
+        warnings = [] if n == 1 else [f"batch of {n}: only the first image is checked and saved"]
+        check = F.measure(pil, _model_path(face_model))
+        sha = check["detector"].get("model_sha256")
+        if sha and sha != F.MODEL_SHA256:
+            warnings.append(f"face model sha256 {sha[:12]}… is not the pinned {F.MODEL_SHA256[:12]}…")
         meta = {
-            "schema": J.SCHEMA,
+            "schema": F.SCHEMA,
             "node_version": NODE_VERSION,
             "width": pil.width,
             "height": pil.height,
-            "appearance": appearance,
-            "judge_source": source,
             "warnings": warnings,
-            "judge": res,
+            "check": check,
+            "suggested": F.candidate_verdict(check),
         }
-        if res.get("error"):
-            print(f"[animastor-image-ref] judge failed: {res['error']}")
+        if check.get("error"):
+            print(f"[animastor-image-ref] face check failed: {check['error']}")
 
         out_dir = folder_paths.get_output_directory()
         full_dir, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
@@ -131,9 +98,3 @@ class SaveImageAnimastorReference:
         name = f"{filename}_{counter:05}_.png"
         png_meta.save_png(pil, os.path.join(full_dir, name), meta)
         return {"ui": {"images": [{"filename": name, "subfolder": subfolder, "type": "output"}]}}
-
-    @staticmethod
-    def _failed(items, backend, error):
-        return {"schema": J.SCHEMA, "checklist_version": J.CHECKLIST_VERSION, "backend": backend,
-                "items": [dict(it, ok=None, note="", missing=True) for it in items],
-                "problems": [], "error": error, "timings": {}}

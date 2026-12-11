@@ -4,35 +4,32 @@ Version = `packages/animastor-worker/worker/package.json` (the bundle the GPU Hu
 bakes in and serves at `/worker-bundle`). Earlier versions are described in the
 git history (`git log -- packages/animastor-worker/worker`).
 
-## Unreleased — node `comfyui-nodes/animastor-image-ref` 0.1.0 (IMAGE_REFERENCES stage 0)
+## Unreleased — node `comfyui-nodes/animastor-image-ref` 0.2.0 (IMAGE_REFERENCES stage 0)
 
 Worker bundle unchanged (still 3.0.1). New ComfyUI custom node for hero portrait
 references (animastor-docs `architecture/IMAGE_REFERENCES.md` §5.3, §9 stage 0):
 
-- `SaveImageAnimastorReference` — the output node of the portrait workflow: judges the
-  first image with the VLM (Qwen2.5-VL-7B-Instruct) against a checklist built from
-  `look.appearance` (frame / core / appearance items, `ok: true|false|null`) or the
-  backend's `checklist_json`, and writes PNG with the result as ASCII JSON in a `tEXt`
-  chunk `animastor` (`schema: animastor.image_ref.v1`). One output file per job — the
-  worker's `findOutputNodes` (`SaveImage*`) picks it up unchanged.
-- Judge backends: `llama_cpp` (default; the profile's GGUF encoder + mmproj, no extra
-  weights; `llama-cpp-python` 0.3.37 CUDA 12.4 wheel pinned by sha256 in
-  `requirements.txt`) and `transformers` (HF folder). The stage-0 run on the image node
-  decides which one stays. A judge failure never fails the job (`judge.error` → the
-  backend reads `no_judge` → retry).
-- `judge.suggest_verdict` — reference implementation of the backend's policy 1
-  (approved / review / retry) for tests and the stage-0 run.
-- Tests: `comfyui-nodes/animastor-image-ref/tests` (pytest or plain python; no ComfyUI,
-  GPU or model).
-- Answer parser (after the stage-0 run on the A100 node, 11.12.2026): Qwen2.5-VL under
-  `transformers` ignores the `{"items": [...]}` wrapper and answers with a bare list or a
-  flat `{key: ok}` object — all 21 answers came back `judge_unparsed`. `parse_answer` now
-  scans every JSON value in the text and accepts those shapes (and `answers` / `results`
-  wrappers); prompt, schema and verdict policy unchanged. Fix by the node-side agent,
-  reviewed and taken over as is (the unused `_first_json_object` removed).
-- Measured on that node: the pinned `llama-cpp-python` wheel dies with SIGILL on AMD EPYC
-  7543 (no AVX-512) at the first call after import — the `llama_cpp` backend did not run.
-  The default backend is left unchanged until the owner decides (ADR §10).
+- `SaveImageAnimastorReference` — the output node of the portrait workflow (portrait by
+  Qwen-Image 2512, txt2img). Checks the first image **by code**: faces by OpenCV YuNet
+  (`cv2.FaceDetectorYN`, image scaled to 320 px), share of the largest face in the frame,
+  black / empty frame. Writes PNG with the check and the suggested verdict as ASCII JSON
+  in a `tEXt` chunk `animastor` (`schema: animastor.image_ref.v2`). One output file per
+  job — the worker's `findOutputNodes` (`SaveImage*`) picks it up unchanged.
+- `facecheck.candidate_verdict` — check policy 1 after the voice-reference
+  `candidateVerdict`: `approved` (one face, share ≥ 30 %), `review` (20–30 %),
+  `retry_needed` (`no_check`, `blank`, `no_face`, `multiple_faces`, `face_too_small`);
+  score = 100 · share. Thresholds calibrated on spikes 1–2 / stage 0: close-ups 39–56 %,
+  full-figure portraits 10–11 %, frames ≤ 4 %. A check failure never fails the job.
+- Dependencies: `opencv-python-headless==4.11.0.86` (Apache-2.0; does not move numpy) and
+  the model `models/facedetection/face_detection_yunet_2023mar.onnx` (232 589 B, MIT,
+  sha256 `8f2383e4…`) installed by the manifest `image/qwen-image-edit`.
+- Tests: `comfyui-nodes/animastor-image-ref/tests/test_facecheck.py` (pytest or plain
+  python; no ComfyUI or GPU) on 12 portraits / frames of the spikes (384 px fixtures).
+- History of the branch: 0.1.0 (`30fa9db`, `d3f47c6`, never released) judged the portrait
+  with a VLM (Qwen2.5-VL, llama.cpp or transformers). The stage-0 run on the A100 node
+  (11.12.2026): the llama-cpp-python wheel died with SIGILL, transformers missed
+  full-figure portraits and distorted faces. Owner decision 11.12.2026: no VLM judge on
+  stage 1; the VLM code was removed.
 
 ## 3.0.1 — 2026-12-05 — a prompt lost to a ComfyUI restart ends the job at once
 

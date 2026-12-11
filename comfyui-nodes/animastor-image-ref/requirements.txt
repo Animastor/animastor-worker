@@ -1,5 +1,7 @@
-# Judge backend llama_cpp (default; the stage-0 run of IMAGE_REFERENCES §9 decides
-# llama_cpp vs transformers). Prebuilt CUDA 12.4 wheel of llama-cpp-python 0.3.37
-# (manylinux_2_35, Python 3.x, needs libcudart/libcublas .so.12 — torch cu12x loads
-# them into the ComfyUI process first). The URL fragment pins the wheel's sha256.
-llama-cpp-python @ https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.37-cu124/llama_cpp_python-0.3.37-py3-none-manylinux_2_35_x86_64.whl#sha256=af5295fbc6d88875830ad22c04cfec6d2dd505f4f8fcb2e52a1a30e718525955
+# Face check of the portrait candidate (IMAGE_REFERENCES §5.3): cv2.FaceDetectorYN (YuNet).
+# opencv-python-headless (Apache-2.0); 4.11 requires only numpy>=1.21.2, so it does not
+# move the numpy of ComfyUI (4.12 pins numpy<2.3). Wheel cp37-abi3 manylinux_2_17 x86_64,
+# 49 969 856 B, sha256 0e0a27c19dd1f40ddff94976cfe43066fbbe9dfbb2ec1907d66c19caef42a57b.
+# If the ComfyUI Python already has another OpenCV build (opencv-python, -contrib) with
+# FaceDetectorYN (OpenCV ≥ 4.8), the node uses it; two cv2 builds in one Python conflict.
+opencv-python-headless==4.11.0.86
