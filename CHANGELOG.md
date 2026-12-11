@@ -24,6 +24,15 @@ references (animastor-docs `architecture/IMAGE_REFERENCES.md` §5.3, §9 stage 0
   (approved / review / retry) for tests and the stage-0 run.
 - Tests: `comfyui-nodes/animastor-image-ref/tests` (pytest or plain python; no ComfyUI,
   GPU or model).
+- Answer parser (after the stage-0 run on the A100 node, 11.12.2026): Qwen2.5-VL under
+  `transformers` ignores the `{"items": [...]}` wrapper and answers with a bare list or a
+  flat `{key: ok}` object — all 21 answers came back `judge_unparsed`. `parse_answer` now
+  scans every JSON value in the text and accepts those shapes (and `answers` / `results`
+  wrappers); prompt, schema and verdict policy unchanged. Fix by the node-side agent,
+  reviewed and taken over as is (the unused `_first_json_object` removed).
+- Measured on that node: the pinned `llama-cpp-python` wheel dies with SIGILL on AMD EPYC
+  7543 (no AVX-512) at the first call after import — the `llama_cpp` backend did not run.
+  The default backend is left unchanged until the owner decides (ADR §10).
 
 ## 3.0.1 — 2026-12-05 — a prompt lost to a ComfyUI restart ends the job at once
 

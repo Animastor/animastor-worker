@@ -182,33 +182,69 @@ def response_schema(items):
 
 # ---------------------------------------------------------------- answer parsing
 
-def _first_json_object(text):
-    """The first balanced {...} in text (strings honoured), or None."""
+def _json_candidates(text):
+    """All complete JSON values (object/array) in text, in order. Fences and prose are skipped."""
     s = str(text or "")
-    start = s.find("{")
-    while start != -1:
-        depth, in_str, esc = 0, False, False
-        for i in range(start, len(s)):
-            ch = s[i]
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == '"':
-                    in_str = False
-            elif ch == '"':
-                in_str = True
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    try:
-                        return json.loads(s[start:i + 1])
-                    except ValueError:
-                        break
-        start = s.find("{", start + 1)
+    dec = json.JSONDecoder()
+    out, pos = [], 0
+    while pos < len(s):
+        starts = [p for p in (s.find("{", pos), s.find("[", pos)) if p != -1]
+        if not starts:
+            break
+        start = min(starts)
+        try:
+            value, end = dec.raw_decode(s, start)
+        except ValueError:
+            pos = start + 1
+            continue
+        out.append(value)
+        pos = end
+    return out
+
+
+def _answer_list(value, items):
+    """Normalise a JSON answer to a list of {key, ok, note} dicts, or None.
+
+    Accepts the requested {"items": [...]} object, a bare [...] list, and the two shapes
+    Qwen2.5-VL often emits without a grammar: {"key": ok, ...} and
+    [{"key": ..., "ok": ..., "note": ...}].
+    """
+    keys = {it["key"] for it in items}
+
+    def one(key, value):
+        if str(key) not in keys:
+            return None
+        if isinstance(value, dict):
+            a = dict(value)
+            a.setdefault("key", str(key))
+            return a
+        return {"key": str(key), "ok": value, "note": ""}
+
+    if isinstance(value, dict):
+        if isinstance(value.get("items"), list):
+            return value["items"]
+        for name in ("answers", "results", "judgements", "judgments"):
+            if isinstance(value.get(name), (list, dict)):
+                nested = _answer_list(value[name], items)
+                if nested is not None:
+                    return nested
+        out = []
+        for k, v in value.items():
+            a = one(k, v)
+            if a is not None:
+                out.append(a)
+        return out or None
+    if isinstance(value, list):
+        out = []
+        for a in value:
+            if isinstance(a, dict) and str(a.get("key")) in keys:
+                out.append(a)
+            elif isinstance(a, dict) and len(a) == 1:
+                k, v = next(iter(a.items()))
+                norm = one(k, v)
+                if norm is not None:
+                    out.append(norm)
+        return out or None
     return None
 
 
@@ -228,13 +264,17 @@ def _as_ok(v):
 
 def parse_answer(raw, items):
     """VLM text → (answers[{key, kind, question, ok, note}], problems[])."""
-    data = _first_json_object(raw)
+    answers = None
+    for value in _json_candidates(raw):
+        answers = _answer_list(value, items)
+        if answers is not None:
+            break
     problems = []
     got = {}
-    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+    if answers is None:
         problems.append("judge_unparsed")
     else:
-        for a in data["items"]:
+        for a in answers:
             if not isinstance(a, dict):
                 continue
             key = str(a.get("key") or "")

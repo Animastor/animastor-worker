@@ -121,6 +121,24 @@ def test_parse_answer_plain_and_fenced():
         assert probs == [] and all(r["ok"] is True for r in out)
 
 
+def test_parse_answer_alternate_shapes():
+    items = J.build_checklist(YURA)
+    keys = [it["key"] for it in items]
+    # bare list (Qwen2.5-VL transformers backend often ignores the {"items": ...} wrapper)
+    ans = [{"key": k, "ok": True, "note": "ok"} for k in keys]
+    out, probs = J.parse_answer("```json\n" + json.dumps(ans) + "\n```", items)
+    assert probs == [] and [r["key"] for r in out] == keys and all(r["ok"] is True for r in out)
+    # flat {key: true|null} mapping (same backend, another common shape)
+    ans2 = {k: (None if k in ("sex", "age") else True) for k in keys}
+    out, probs = J.parse_answer(json.dumps(ans2), items)
+    by = {r["key"]: r for r in out}
+    assert probs == [] and by["sex"]["ok"] is None and by["a1"]["ok"] is True
+    # wrapper with answers[] and per-key {ok, note}
+    ans3 = {"answers": {k: {"ok": True, "note": "fine"} for k in keys}}
+    out, probs = J.parse_answer(json.dumps(ans3), items)
+    assert probs == [] and all(r["ok"] is True for r in out)
+
+
 def test_parse_answer_missing_invalid_strings():
     items = J.build_checklist(YURA)
     ans = {"items": [{"key": "single_person", "ok": "yes", "note": "x"},
