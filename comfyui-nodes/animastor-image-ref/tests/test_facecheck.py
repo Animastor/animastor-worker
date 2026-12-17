@@ -198,6 +198,80 @@ def test_node_warns_on_foreign_model():
     assert any("is not the pinned" in w for w in meta["warnings"])
 
 
+# ── 0.3.0: look reference A (kind full_body), teeth, identity ────────────
+def _body(clear=True, similarity=0.8, count=1):
+    c = _check(count, 0.01)
+    c["bottom"] = {"step": 1.0, "std": 3.0, "clear": clear}
+    c["identity"] = {"similarity": similarity}
+    return c
+
+
+def test_full_body_verdict_table():
+    cv = lambda c: F.candidate_verdict(c, kind="full_body")
+    r = cv(_body())
+    assert (r["verdict"], r["problems"], r["warnings"], r["score"]) == ("approved", [], [], 80.0)   # no share threshold
+    assert cv(_body(clear=False))["problems"] == ["feet_cut"]
+    assert cv(_body(count=2))["problems"] == ["multiple_faces"]
+    assert cv(_body(count=0))["problems"] == ["no_face"]
+    r = cv(_body(similarity=None))
+    assert (r["verdict"], r["warnings"], r["score"]) == ("review", ["no_identity"], 0.0)
+    assert F.verdict_is_better(cv(_body(similarity=0.84)), cv(_body(similarity=0.68)))
+    assert cv(_check(1, 0.01))["problems"] == ["feet_cut"]                     # a check without the strip (node 0.2.0)
+    assert F.candidate_verdict(_body())["problems"] == ["face_too_small"]      # the portrait rules are unchanged
+
+
+def test_full_body_measure():
+    for name in ("K-yura-1", "K-svetlana-2"):
+        c = F.measure(_img(name), MODEL)
+        assert c["face_count"] == 1 and c["bottom"]["clear"] is True and c["identity"] is None, (name, c)
+        cut = _img(name).crop((0, 0, _img(name).width, int(_img(name).height * 0.8)))   # cut at the legs
+        assert F.measure(cut, MODEL)["bottom"]["clear"] is False, name
+
+
+def test_teeth_rank_only():
+    im = _img("P-yura-b1")
+    c = F.measure(im, MODEL)
+    x, y, w, h = c["faces"][0]["box"]
+    smile = im.copy()
+    smile.paste((240, 240, 240), (int(x + .3 * w), int(y + .72 * h), int(x + .7 * w), int(y + .85 * h)))
+    assert F.teeth_share(smile, (x, y, w, h)) > c["teeth"] + 0.3
+    assert F.candidate_verdict(c)["verdict"] == "approved"
+
+
+def test_identity_without_model_does_not_fail_the_check():
+    c = F.measure(_img("K-yura-1"), MODEL, portrait=_img("P-yura-b1"), sface_path="/nonexistent/sface.onnx")
+    assert c["error"] is None and c["identity"]["similarity"] is None
+    assert c["identity"]["error"].startswith("FileNotFoundError")
+    r = F.candidate_verdict(c, kind="full_body")
+    assert (r["verdict"], r["warnings"]) == ("review", ["no_identity"])
+
+
+def test_identity_tells_the_heroes_apart():
+    """Needs the SFace model (38 MB, not in the repo): ANIMASTOR_SFACE_MODEL=<path>."""
+    sface = os.environ.get(F.SFACE_ENV)
+    if not sface:
+        print("skip test_identity_tells_the_heroes_apart (no " + F.SFACE_ENV + ")")
+        return
+    assert F._sha256(sface) == F.SFACE_SHA256
+    sim = lambda a, p: F.identity(_img(a), _img(p), MODEL, sface)["similarity"]
+    assert sim("K-yura-1", "P-yura-b1") > 0.6 and sim("K-svetlana-2", "P-svetlana-b1") > 0.6
+    assert sim("K-yura-1", "P-svetlana-b1") < 0.4 and sim("K-svetlana-2", "P-yura-b1") < 0.4
+
+
+def test_node_full_body():
+    os.environ[F.MODEL_ENV] = MODEL
+    try:
+        r = nodes.SaveImageAnimastorReference().save(
+            _batch("K-yura-1"), "image_refs/yura/base", kind="full_body", portrait=_batch("P-yura-b1"))
+    finally:
+        os.environ.pop(F.MODEL_ENV, None)
+    meta = png_meta.read_meta(os.path.join(_OUT, r["ui"]["images"][0]["subfolder"], r["ui"]["images"][0]["filename"]))
+    assert meta["kind"] == "full_body" and meta["node_version"] == "0.3.0"
+    assert meta["check"]["bottom"]["clear"] is True and "similarity" in meta["check"]["identity"]
+    assert meta["suggested"] == F.candidate_verdict(meta["check"], kind="full_body")
+    assert nodes.SaveImageAnimastorReference.INPUT_TYPES()["optional"]["kind"][0] == ["portrait", "full_body"]
+
+
 def test_init_mapping():
     import importlib.util
     spec = importlib.util.spec_from_file_location(
