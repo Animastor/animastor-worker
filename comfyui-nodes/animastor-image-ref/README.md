@@ -25,14 +25,14 @@ Verdict (`facecheck.candidate_verdict`, check policy 1, after the voice-referenc
 | `retry_needed` | `no_check` (no OpenCV / model), `blank`, `no_face`, `multiple_faces`, `face_too_small` (< 20 %) |
 
 **Look reference A** (0.3.0, input `kind: full_body`, ADR §3.5): head to toe in the clothes of the
-look, made by Edit-2511 from the portrait. The share threshold does not apply; the bottom 1.5 % of the
-frame must be plain background (`feet_cut` otherwise). With the optional input `portrait` the node also
+look, made by Edit-2511 from the portrait. The share threshold does not apply; the bottom 0.8 % of the
+frame (0.3.1; 1.5 % in 0.3.0) must be plain background (`feet_cut` otherwise). With the optional input `portrait` the node also
 measures `identity.similarity` — SFace cosine of the face to the portrait. It only ranks the candidates
 (score = 100 · similarity); without it the verdict is `review` (`no_identity`). The face is found again on
 a crop around it before the alignment, so the numbers are higher than those of the spike tables
 (`K-svetlana-2`: 0.85 here, 0.84 there; `K-yura-1`: 0.86 and 0.73); the order of candidates is what counts.
-For a portrait `check.teeth` (share of bright colourless pixels around the mouth) ranks the candidates of a
-series: fewer is better. A node < 0.3.0 cannot run the workflow of A (unknown inputs).
+`check.teeth` (share of bright colourless pixels around the mouth) is data only: light skin counts too, so it does
+not rank the candidates. Portraits are ranked by the verdict, then the size of the face. A node < 0.3.0 cannot run the workflow of A (unknown inputs).
 
 Calibration (spikes 1–2 and stage 0 of IMAGE_REFERENCES, YuNet at 320 px): close-up
 portraits 2512 and Edit-2511 — 39–56 %; full-figure portraits of spike 1 — 10–11 %;

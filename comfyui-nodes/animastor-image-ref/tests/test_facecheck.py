@@ -228,7 +228,27 @@ def test_full_body_measure():
         assert F.measure(cut, MODEL)["bottom"]["clear"] is False, name
 
 
-def test_teeth_rank_only():
+def test_feet_close_to_the_edge():
+    """0.3.1: yura.auto-a1-2 of stage 2 — whole shoes 15 px above the edge of 1360 px."""
+    im = _img("A-yura-low")
+    assert F.bottom_strip(im)["clear"] is True, F.bottom_strip(im)
+    assert F.bottom_strip(im, {"bottom_strip": 0.015})["clear"] is False                  # the strip of 0.3.0
+    assert F.candidate_verdict({**F.measure(im, MODEL), "identity": {"similarity": 0.8}}, kind="full_body")["verdict"] == "approved"
+
+
+def test_cut_figures_are_never_clear():
+    for name in ("A-yura-low", "K-yura-1", "K-svetlana-2"):
+        im = _img(name)
+        for pct in range(70, 98):
+            r = F.bottom_strip(im.crop((0, 0, im.width, round(im.height * pct / 100))))
+            assert r["clear"] is False, (name, pct, r)
+
+
+def test_thresholds_of_the_strip():
+    assert (F.POLICY["bottom_step_max"], F.POLICY["bottom_std_max"], F.POLICY["bottom_strip"]) == (4.0, 12.0, 0.008)
+
+
+def test_teeth_is_data_only():
     im = _img("P-yura-b1")
     c = F.measure(im, MODEL)
     x, y, w, h = c["faces"][0]["box"]
@@ -236,6 +256,10 @@ def test_teeth_rank_only():
     smile.paste((240, 240, 240), (int(x + .3 * w), int(y + .72 * h), int(x + .7 * w), int(y + .85 * h)))
     assert F.teeth_share(smile, (x, y, w, h)) > c["teeth"] + 0.3
     assert F.candidate_verdict(c)["verdict"] == "approved"
+    # not in the choice: the same verdict → the larger face, whatever the teeth
+    big, small = ({**_check(1, s), "teeth": t} for s, t in ((0.40, 0.3), (0.34, 0.0)))
+    assert F.verdict_is_better(F.candidate_verdict(big), F.candidate_verdict(small))
+    assert not F.verdict_is_better(F.candidate_verdict(small), F.candidate_verdict(big))
 
 
 def test_identity_without_model_does_not_fail_the_check():
@@ -266,7 +290,7 @@ def test_node_full_body():
     finally:
         os.environ.pop(F.MODEL_ENV, None)
     meta = png_meta.read_meta(os.path.join(_OUT, r["ui"]["images"][0]["subfolder"], r["ui"]["images"][0]["filename"]))
-    assert meta["kind"] == "full_body" and meta["node_version"] == "0.3.0"
+    assert meta["kind"] == "full_body" and meta["node_version"] == "0.3.1"
     assert meta["check"]["bottom"]["clear"] is True and "similarity" in meta["check"]["identity"]
     assert meta["suggested"] == F.candidate_verdict(meta["check"], kind="full_body")
     assert nodes.SaveImageAnimastorReference.INPUT_TYPES()["optional"]["kind"][0] == ["portrait", "full_body"]

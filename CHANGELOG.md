@@ -4,6 +4,12 @@ Version = `packages/animastor-worker/worker/package.json` (the bundle the GPU Hu
 bakes in and serves at `/worker-bundle`). Earlier versions are described in the
 git history (`git log -- packages/animastor-worker/worker`).
 
+## Unreleased — node `comfyui-nodes/animastor-image-ref` 0.3.1 (IMAGE_REFERENCES stage 2)
+
+- Fix: whole shoes close to the lower edge were `feet_cut` (15 px of 1360, the strip was 20 px). The strip is 0.8 % of the height instead of
+  1.5 %; the thresholds of step and std are the same. Checked on 26 refs and 1440 crops that cut the shoes or legs: none of the crops passes.
+- `teeth` is data only: it does not take part in the choice (light skin counts as teeth).
+
 ## Unreleased — node `comfyui-nodes/animastor-image-ref` 0.3.0 (IMAGE_REFERENCES stage 2)
 
 Worker bundle unchanged (still 3.0.1). `SaveImageAnimastorReference` also checks the look reference A (§3.5):

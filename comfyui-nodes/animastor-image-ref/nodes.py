@@ -31,7 +31,7 @@ except ImportError:  # tests load this file directly
     import facecheck as F
     import png_meta
 
-NODE_VERSION = "0.3.0"
+NODE_VERSION = "0.3.1"
 
 
 def _model_path(name, env_name=F.MODEL_ENV):

@@ -9,7 +9,7 @@ There is no VLM judge on stage 1: the candidate is checked by code. Two kinds of
 
   measure(pil)          → faces (OpenCV YuNet), share of the largest face in the frame,
                           luminance mean / std (black or empty frame); 0.3.0: bright mouth pixels
-                          (teeth), the strip under the feet (bottom), and — when the portrait is
+                          (teeth, data only), the strip under the feet (bottom), and — when the portrait is
                           given — SFace similarity of the face to it (identity).
   candidate_verdict(m)  → approved | review | retry_needed, after the voice-reference
                           candidateVerdict: problems → retry_needed, warnings → review.
@@ -62,9 +62,11 @@ POLICY = {
     "blank_std_max": 3.0,         # luminance std (0..255) at or below → blank frame
     "black_mean_max": 4.0,        # luminance mean at or below → black frame
     # full_body (look reference A): the bottom strip is plain background = the feet are in the frame
-    "bottom_strip": 0.015,        # height of the strip, share of the frame
-    # measured on 7 refs A of the spikes: whole figure — step ≤ 1.3, std ≤ 6; cut at 70–95 % of the
-    # height — step ≥ 7, std ≥ 15 (the spike's 12 / 22 let bare legs through)
+    # 0.3.1: 1.5 % → 0.8 % (11 rows of 1360): shoes 15 px above the edge were rejected. Measured on 26 refs of the
+    # spikes and stage 2 and 1440 crops of them that cut the shoes or legs: none of the crops is clear
+    "bottom_strip": 0.008,        # height of the strip, share of the frame
+    # whole figure — step ≤ 2.4, std ≤ 12 (a striped backdrop; else ≤ 10); cut by more than 1 % of the height —
+    # step ≥ 4.1, std ≥ 13.7 (the spike's 12 / 22 let bare legs through)
     "bottom_step_max": 4.0,       # largest step between the means of neighbouring columns
     "bottom_std_max": 12.0,       # std of the strip (the worst colour channel)
 }
@@ -140,8 +142,8 @@ def detect_faces(pil_image, model_path, policy=None):
 
 
 def teeth_share(pil_image, box):
-    """Share of bright colourless pixels around the mouth (HSV S < 70, V > 165). It only ranks the
-    portrait candidates of one hero (fewer teeth is better); there is no threshold."""
+    """Share of bright colourless pixels around the mouth (HSV S < 70, V > 165). Data only: it takes
+    part neither in the verdict nor in the choice — light skin counts too (0.02–0.30 with a closed mouth)."""
     import numpy as np
 
     x, y, w, h = box
@@ -154,7 +156,7 @@ def teeth_share(pil_image, box):
 
 
 def bottom_strip(pil_image, policy=None):
-    """Is the strip under the feet plain background? {step, std, clear} of the bottom 1.5 % rows."""
+    """Is the strip under the feet plain background? {step, std, clear} of the bottom rows (bottom_strip of the policy)."""
     import numpy as np
 
     p = {**POLICY, **(policy or {})}
