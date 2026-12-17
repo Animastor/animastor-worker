@@ -4,6 +4,21 @@ Version = `packages/animastor-worker/worker/package.json` (the bundle the GPU Hu
 bakes in and serves at `/worker-bundle`). Earlier versions are described in the
 git history (`git log -- packages/animastor-worker/worker`).
 
+## Unreleased — node `comfyui-nodes/animastor-image-ref` 0.3.1 (IMAGE_REFERENCES stage 2)
+
+- Fix: whole shoes close to the lower edge were `feet_cut` (15 px of 1360, the strip was 20 px). The strip is 0.8 % of the height instead of
+  1.5 %; the thresholds of step and std are the same. Checked on 26 refs and 1440 crops that cut the shoes or legs: none of the crops passes.
+- `teeth` is data only: it does not take part in the choice (light skin counts as teeth).
+
+## Unreleased — node `comfyui-nodes/animastor-image-ref` 0.3.0 (IMAGE_REFERENCES stage 2)
+
+Worker bundle unchanged (still 3.0.1). `SaveImageAnimastorReference` also checks the look reference A (§3.5):
+
+- new optional inputs: `kind` (`portrait` | `full_body`), `portrait` (IMAGE), `identity_model`. Old workflows work as before;
+- new measurements: `teeth` (bright pixels at the mouth), `bottom` (is the strip under the feet plain background), `identity`
+  (SFace similarity to the portrait; opencv_zoo, Apache-2.0, sha256 `0ba9fbfa…`). Similarity only ranks candidates: no threshold;
+- `full_body` verdict: one face, feet inside the frame (`feet_cut`), no similarity → `review` (`no_identity`).
+
 ## Unreleased — node `comfyui-nodes/animastor-image-ref` 0.2.0 (IMAGE_REFERENCES stage 0)
 
 Worker bundle unchanged (still 3.0.1). New ComfyUI custom node for hero portrait
