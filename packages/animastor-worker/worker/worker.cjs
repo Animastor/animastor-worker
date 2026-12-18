@@ -1,5 +1,5 @@
 // ======================================================
-// GPU Worker - v3.0.1 (protocol 3 only: hub relay /v3, results straight to the backend)
+// GPU Worker - v3.1.0 (protocol 3 only: hub relay /v3, results straight to the backend)
 // ======================================================
 // 3.0.1: a prompt lost to a ComfyUI restart ends the job at once with the
 // retriable error comfyui_restarted_prompt_lost (see waitResult), instead of
@@ -360,6 +360,8 @@ async function fetchObjectInfoClasses() {
  */
 async function waitForNodeClasses() {
   const required = loadRequiredNodeClasses();
+  // no list → no profiles known; a re-check keeps the last list until it passes
+  if (required.classes.length === 0) readyProfiles = [];
   if (required.classes.length === 0) {
     if (noListWarned) return required;
     noListWarned = true;
@@ -376,6 +378,7 @@ async function waitForNodeClasses() {
       const missing = required.classes.filter((c) => !have.has(c));
       if (missing.length === 0) {
         log("info", `Node classes ready: ${required.classes.length}/${required.classes.length} (${what})`);
+        readyProfiles = required.profiles.slice().sort();
         return required;
       }
       reason = `ComfyUI lacks node classes ${missing.join(", ")} required by ${what}`;
@@ -395,6 +398,12 @@ async function waitForNodeClasses() {
 // restart): the next loop iteration re-runs the readiness gate before it
 // asks the hub for another task.
 let nodeReadinessStale = false;
+// 3.1.0 (IMAGE_REFERENCES §8.1): the install profiles whose node classes ComfyUI
+// lists — set by the readiness gate, sent in the beacon and in /v3/task/next so
+// the backend hands a job that needs a profile (image/qwen-image-edit) only to a
+// worker that has it. Empty = unknown (REQUIRED_NODE_CLASSES / no list): the
+// backend then treats this worker as one without extra profiles.
+let readyProfiles = [];
 // The "no class list" warning is printed once per process.
 let noListWarned = false;
 
@@ -796,6 +805,7 @@ async function sendBeaconV3(gpuSnapshot) {
         version: WORKER_VERSION,
         image_tag: WORKER_IMAGE_TAG,
         current_job_id: job ? job.jobId : null,
+        profiles: readyProfiles,
       }),
     }, 15000);
     if (res.status === 401 || res.status === 403) {
@@ -827,7 +837,8 @@ async function sendBeaconV3(gpuSnapshot) {
 /** One relay call. → task | null; never throws. 401 = the hub rejected OUR credential → terminal. */
 async function getTaskV3() {
   try {
-    const res = await fetchTimeout(`${HUB_URL}/v3/task/next?type=${encodeURIComponent(WORKER_TYPE)}`, { headers: hubHeaders() }, 20000);
+    const profilesQs = readyProfiles.length ? `&profiles=${encodeURIComponent(readyProfiles.join(","))}` : "";
+    const res = await fetchTimeout(`${HUB_URL}/v3/task/next?type=${encodeURIComponent(WORKER_TYPE)}${profilesQs}`, { headers: hubHeaders() }, 20000);
     if (res.status === 401 || res.status === 403) {
       authFailed("GPU hub /v3/task/next", res.status);
       return null;
