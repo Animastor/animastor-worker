@@ -74,6 +74,7 @@ async function fakeHub(state) {
         const body = await readBody(req);
         if (req.url.startsWith('/v3/task/next')) {
             state.nextCalls++;
+            (state.nextUrls = state.nextUrls || []).push(req.url);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             const task = state.tasks.shift();
             if (task) {
@@ -91,6 +92,7 @@ async function fakeHub(state) {
         }
         if (req.url === '/v3/beacon') {
             state.beacons++;
+            (state.beaconBodies = state.beaconBodies || []).push(JSON.parse(body || '{}'));
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end('{"cancel":[]}');
         }
@@ -225,6 +227,59 @@ describe('worker — node-class readiness (2.2.2; protocol 3 since 3.0.0)', () =
             expect.equal(hubState.errors[0].comfy_status, 400);
             expect.equal(comfyState.promptCalls, 1);
             expect.ok(await until(() => comfyState.objectInfoCalls > callsAtError, 6000), 'gate re-run after the rejected prompt');
+        } finally {
+            child.kill('SIGKILL');
+            comfy.close(); hub.close();
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    // 3.1.0 (IMAGE_REFERENCES §8.1): the ready profiles travel to the hub — the backend
+    // gives image/qwen-image-edit jobs only to a worker that reported that profile.
+    it('ready profiles of the worker type → in every beacon and in /v3/task/next?profiles=', async () => {
+        const comfyState = { classes: ['SaveImage', 'TextEncodeQwenImageEditPlus', 'AnimastorImageRefCheck'], objectInfoCalls: 0, promptCalls: 0 };
+        const hubState = { nextCalls: 0, beacons: 0, errors: [], tasks: [] };
+        const comfy = await fakeComfy(comfyState);
+        const hub = await fakeHub(hubState);
+        const dir = copyBundle({
+            'node-classes.json': JSON.stringify({ profiles: {
+                'image/qwen-image-edit': ['TextEncodeQwenImageEditPlus', 'AnimastorImageRefCheck'],
+                'image/qwen-image': ['SaveImage'],
+                'audio/qwen-tts': ['NotForImage'],
+            } }),
+        });
+        const { child, out } = startWorker(dir, {
+            WORKER_TYPE: 'image',
+            COMFY_URL: `http://127.0.0.1:${comfy.address().port}`,
+            HUB_URL: `http://127.0.0.1:${hub.address().port}`,
+        });
+        try {
+            expect.ok(await until(() => hubState.nextCalls > 0 && hubState.beacons > 0, 12000), `not polling: ${out.text.slice(-600)}`);
+            expect.deepEqual(hubState.beaconBodies[0].profiles, ['image/qwen-image', 'image/qwen-image-edit'], 'sorted, own type only');
+            expect.include(hubState.nextUrls[0], `profiles=${encodeURIComponent('image/qwen-image,image/qwen-image-edit')}`);
+            expect.include(hubState.nextUrls[0], 'type=image');
+        } finally {
+            child.kill('SIGKILL');
+            comfy.close(); hub.close();
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('no class list → profiles [] in the beacon, no profiles= in /v3/task/next (= a node without extra profiles)', async () => {
+        const comfyState = { classes: [], objectInfoCalls: 0, promptCalls: 0 };
+        const hubState = { nextCalls: 0, beacons: 0, errors: [], tasks: [] };
+        const comfy = await fakeComfy(comfyState);
+        const hub = await fakeHub(hubState);
+        const dir = copyBundle();
+        const { child, out } = startWorker(dir, {
+            WORKER_TYPE: 'image',
+            COMFY_URL: `http://127.0.0.1:${comfy.address().port}`,
+            HUB_URL: `http://127.0.0.1:${hub.address().port}`,
+        });
+        try {
+            expect.ok(await until(() => hubState.nextCalls > 0 && hubState.beacons > 0, 12000), `not polling: ${out.text.slice(-600)}`);
+            expect.deepEqual(hubState.beaconBodies[0].profiles, []);
+            expect.notInclude(hubState.nextUrls[0], 'profiles=');
         } finally {
             child.kill('SIGKILL');
             comfy.close(); hub.close();

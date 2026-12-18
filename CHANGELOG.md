@@ -4,6 +4,16 @@ Version = `packages/animastor-worker/worker/package.json` (the bundle the GPU Hu
 bakes in and serves at `/worker-bundle`). Earlier versions are described in the
 git history (`git log -- packages/animastor-worker/worker`).
 
+## 3.1.0 — the worker reports its ready profiles (IMAGE_REFERENCES §8.1, branch `feat/image-refs-auto`)
+
+- `profiles`: the install profiles of this `WORKER_TYPE` from `node-classes.json` whose node classes ComfyUI lists
+  (the readiness gate), sorted. Sent in every `POST /v3/beacon` (`profiles: [...]`) and in
+  `GET /v3/task/next?type=…&profiles=a,b`. The backend gives jobs that need `image/qwen-image-edit` only to a worker
+  that reported it.
+- No list (`REQUIRED_NODE_CLASSES` or no `node-classes.json`) → `profiles: []`, no `profiles=` in the query: the
+  backend treats the worker as a node without extra profiles. A re-check of the gate keeps the last list until it passes.
+- Needs gpu-hub with the `profiles` relay; an older hub ignores the field (the worker gets only jobs without a profile).
+
 ## Unreleased — node `comfyui-nodes/animastor-image-ref` 0.3.1 (IMAGE_REFERENCES stage 2)
 
 - Fix: whole shoes close to the lower edge were `feet_cut` (15 px of 1360, the strip was 20 px). The strip is 0.8 % of the height instead of

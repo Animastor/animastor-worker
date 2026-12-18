@@ -15,7 +15,7 @@ worker/
 │   ├── worker-cleanup.cjs             per-job artifact cleanup
 │   ├── worker-cleanup-journal.cjs     crash-safe cleanup journal
 │   ├── worker-logs.cjs                fresh logs: ring buffer → hub /v3/logs
-│   ├── package.json                   canonical bundle version (3.0.1)
+│   ├── package.json                   canonical bundle version (3.1.0)
 │   └── .env.example                   configuration template
 └── tests/             package-owned zero-dependency tests (not shipped)
     ├── harness.cjs / run-all.cjs
